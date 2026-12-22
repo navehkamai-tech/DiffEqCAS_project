@@ -19,7 +19,7 @@ const normalization_rules = [
     @rule(inv(~n::is_rational) => simplify(1//(~n)))
 ]
 
-const NORMALIZER = SU.Postwalk(SU.PassThrough(SU.Chain(normalization_rules)))
+const NORMALIZER = SUT.Postwalk(SUT.PassThrough(SUT.Chain(normalization_rules)))
 
 function normalize_expr(expr::Symbolics.Num)
     return wrap(NORMALIZER(unwrap(expr)))
@@ -45,10 +45,10 @@ end
 # `x > 1`  ->  SymRelation(x - 1, _GT)
 function SymRelation(expr::Symbolics.Num)
     unwrapped = Symbolics.unwrap(expr)
-    SU.iscall(unwrapped) ||
+    SUT.iscall(unwrapped) ||
         throw(ArgumentError("must be an expression"))
-    op = _relation_symbol(SU.operation(unwrapped); error_message="a SymRelation must be a relation such as `x > 0`, got")
-    lhs, rhs = SU.arguments(unwrapped)
+    op = _relation_symbol(SUT.operation(unwrapped); error_message="a SymRelation must be a relation such as `x > 0`, got")
+    lhs, rhs = SUT.arguments(unwrapped)
     return SymRelation(wrap(lhs) - wrap(rhs), op)
 end
 
@@ -75,7 +75,7 @@ Abstraction() = Abstraction(Region[], Dict{Any,Int}(), Dict{Any,Int}())
 function _intern!(ab::Abstraction, new_expr)
     i = get!(ab.index, new_expr) do
         n = length(ab.regions) + 1
-        d = SU.Sym{SU.SymReal}(Symbol("_D_", n); type=Real, shape=SU.ShapeVecT())
+        d = SUT.Sym{SUT.SymReal}(Symbol("_D_", n); type=Real, shape=SUT.ShapeVecT())
         push!(ab.regions, Region(d, new_expr, 0, :converged))
         ab.by_dummy[d] = n
         n
@@ -84,15 +84,13 @@ function _intern!(ab::Abstraction, new_expr)
     return ab.regions[i].dummy
 end
 
-const ALGEBRAIC_OPS = Set([+, *, ^])
-
 function _abstract(expr, ab::Abstraction, parent_alg::Bool)
-    SU.iscall(expr) || return expr
+    SUT.iscall(expr) || return expr
     _is_transparent_diff(expr) && return expr
-    op = SU.operation(expr)
+    op = SUT.operation(expr)
     is_alg = op in ALGEBRAIC_OPS
-    new_args = [_abstract(a, ab, is_alg) for a in SU.arguments(expr)]
-    new_expr = maketerm(typeof(expr), op, new_args, SU.metadata(expr))
+    new_args = [_abstract(a, ab, is_alg) for a in SUT.arguments(expr)]
+    new_expr = maketerm(typeof(expr), op, new_args, SUT.metadata(expr))
     # A non-algebraic node under an algebraic parent becomes a region.
     return (!is_alg && parent_alg) ? _intern!(ab, new_expr) : new_expr
 end
@@ -101,7 +99,7 @@ end
 # for that residual. Bare leaves (a lone symbol or number) need no region.
 function _abstract_root!(expr, ab::Abstraction)
     skeleton = _abstract(expr, ab, false)
-    return SU.iscall(skeleton) ? _intern!(ab, skeleton) : skeleton
+    return SUT.iscall(skeleton) ? _intern!(ab, skeleton) : skeleton
 end
 
 # Resolve in creation order; each region only needs already-resolved dummies.
@@ -115,8 +113,8 @@ end
 
 # Dummies directly referenced by an expression (for dependency tracking).
 function _dummies_in(expr, ab::Abstraction, acc=Set{Int}())
-    if SU.iscall(expr)
-        foreach(a -> _dummies_in(a, ab, acc), SU.arguments(expr))
+    if SUT.iscall(expr)
+        foreach(a -> _dummies_in(a, ab, acc), SUT.arguments(expr))
     elseif haskey(ab.by_dummy, expr)
         push!(acc, ab.by_dummy[expr])
     end
@@ -135,9 +133,9 @@ _size(expr) = robust_node_count(expr)
 # Returns Inf as soon as the estimate exceeds `cap`, so it never overflows
 # and never does the expensive arithmetic for hopeless cases.
 function _expansion_cost(expr, cap::Real)
-    SU.iscall(expr) || return 1.0
-    op = SU.operation(expr)
-    args = SU.arguments(expr)
+    SUT.iscall(expr) || return 1.0
+    op = SUT.operation(expr)
+    args = SUT.arguments(expr)
     _is_transparent_diff(expr) && return 1.0
     isempty(args) && return 1.0
 
@@ -147,7 +145,7 @@ function _expansion_cost(expr, cap::Real)
         prod(a -> _expansion_cost(a, cap), args)
     elseif op === ^
         base_cost = _expansion_cost(args[1], cap)
-        n = SU.unwrap_const(Symbolics.unwrap(args[2]))
+        n = SUT.unwrap_const(Symbolics.unwrap(args[2]))
         if n isa Real && isinteger(n) && n > 1 && base_cost > 1
             # C(base_cost + n - 1, n) as a running product with early exit
             r = 1.0
@@ -294,19 +292,19 @@ function expand_derivatives_bounded(expr, limits::ExpansionLimits)
 end
 
 function _is_algebraic(expr)
-    SU.iscall(expr) || return true
-    op = SU.operation(expr)
+    SUT.iscall(expr) || return true
+    op = SUT.operation(expr)
     op in ALGEBRAIC_OPS || return false
-    return all(_is_algebraic, SU.arguments(expr))
+    return all(_is_algebraic, SUT.arguments(expr))
 end
 
 # True if some transcendental (non-algebraic function) has a non-leaf argument,
 # e.g. exp(x + y) or sin(x*y), but not exp(x) or x(t).
 function _needs_safe_expand(expr)
-    SU.iscall(expr) || return false
+    SUT.iscall(expr) || return false
     _is_transparent_diff(expr) && return false
-    op = SU.operation(expr)
-    args = SU.arguments(expr)
+    op = SUT.operation(expr)
+    args = SUT.arguments(expr)
     if op isa Function && !(op isa Symbolics.Differential) && !(op in ALGEBRAIC_OPS)
         all(_atomic, args) || return true
     end
@@ -336,11 +334,11 @@ _expand_residual(expr::Symbolics.Num, limits::ExpansionLimits=ExpansionLimits())
 #--------------------------------------------------------------------------
 function _is_target(e, unwrapped_dvs::Set, dv_ops)
     # If it is a leaf node, check if it matches any dependent variable directly
-    if !SU.iscall(e)
+    if !SUT.iscall(e)
         return e in unwrapped_dvs
     end
 
-    op = SU.operation(e)
+    op = SUT.operation(e)
 
     # Check if the operation matches any of our base dependent operations
     if any(isequal(op, d_op) for d_op in dv_ops)
@@ -349,7 +347,7 @@ function _is_target(e, unwrapped_dvs::Set, dv_ops)
 
     # Support mixed derivatives by recursively checking arguments
     if op isa Differential
-        args = SU.arguments(e)
+        args = SUT.arguments(e)
         return _is_target(args[1], unwrapped_dvs, dv_ops)
     end
 
@@ -364,20 +362,20 @@ function _find_targets!(e, unwrapped_dvs::Set, dv_ops, targets::Set)
     end
 
     # Otherwise, keep digging through the expression tree
-    if SU.iscall(e)
-        for arg in SU.arguments(e)
+    if SUT.iscall(e)
+        for arg in SUT.arguments(e)
             _find_targets!(arg, unwrapped_dvs, dv_ops, targets)
         end
     end
 end
 
 function _diff_depth(e)
-    if !SU.iscall(e)
+    if !SUT.iscall(e)
         return 0
     end
     # Increment depth for each Differential operation
-    if SU.operation(e) isa Differential
-        return 1 + _diff_depth(SU.arguments(e)[1])
+    if SUT.operation(e) isa Differential
+        return 1 + _diff_depth(SUT.arguments(e)[1])
     end
     return 0
 end
@@ -385,7 +383,7 @@ end
 function group_coefficients(eq::Symbolics.Equation, dvs::Vector{Symbolics.Num})
     expr = expand_derivatives(unwrap(eq.lhs - eq.rhs))
     unwrapped_dvs = Set([unwrap(d) for d in dvs])
-    dv_ops = [SU.operation(unwrap(d)) for d in dvs]
+    dv_ops = [SUT.operation(unwrap(d)) for d in dvs]
 
     targets = Set()
     # Pass the required state into the mutator function
@@ -421,42 +419,163 @@ the former is what's needed for combating the dependency problem in satisfiabili
 while the latter will be needed in simplification.jl for simplifying differential equations.
 =#
 
-function _expr_to_poly(expr::Symbolics.Num)
-    u=unwrap(expr)
-    #=plan: first traversal to classify all atoms that need to be mapped to polynomial variables.
-    then, after constructing the polynomial ring, a second traversal to replace those atoms with the polynomial variables.
-    finally, return the polynomial and the mapping from polynomial variables to original atoms.
-    =#
-    atom_map = Dict{Any,Any}()
-    # first traversal to classify atoms
-    classify_atoms(u, atom_map)
-    R, vars = Nemo.PolyRing(Nemo.QQ, ["x$i" for i in 1:length(atom_map)])
-    # second traversal to replace atoms with polynomial variables
-    poly_expr = _poly_replace(u, atom_map, vars)
-    return R(poly_expr), atom_map
+#--------------------------------------------------------------------------
+# Factoring: expression -> exact rational function -> factored expression
+#--------------------------------------------------------------------------
+
+# The atoms of all `exprs`, and the field QQ(x1, ..., xn) with one generator per atom.
+function _fraction_setup(exprs)
+    atoms = Any[]
+    foreach(e -> _collect_atoms!(atoms, e), exprs)
+    sort!(atoms; by=string)
+    R, gens = Nemo.polynomial_ring(Nemo.QQ, ["x$i" for i in 1:max(length(atoms), 1)])
+    return atoms, Nemo.fraction_field(R), gens
 end
 
-function classify_atoms(expr::Symbolics.Num, atom_map::Dict{Any,Any})
-    if _atomic(expr)
-        # If it's a leaf node (like a variable or constant), add it to the map
-        atom_map[expr] = nothing  # Placeholder for now
-        return
+function _to_fraction(expr, atoms, K, gens)
+    x = _literal(expr)
+    x isa Union{Integer,Rational} && return K(Nemo.QQ(x))
+    x isa AbstractFloat && return K(Nemo.QQ(rationalize(BigInt, x)))
+    x isa Number && throw(ArgumentError("unsupported constant: $x"))
+    _is_arithmetic(x) || return K(gens[findfirst(isequal(x), atoms)])
+    op, args = SUT.operation(x), SUT.arguments(x)
+    if op === (^)
+        base = _to_fraction(args[1], atoms, K, gens)
+        n = Int(_literal(args[2]))
+        return n < 0 ? inv(base)^(-n) : base^n
     end
-
-    # Recursively classify arguments
-    for arg in SU.arguments(expr)
-        classify_atoms(arg, atom_map)
-    end
+    vals = [_to_fraction(a, atoms, K, gens) for a in args]
+    op === (+) && return reduce(+, vals)
+    op === (*) && return reduce(*, vals)
+    op === (/) && return vals[1] / vals[2]
+    return length(vals) == 1 ? -vals[1] : vals[1] - vals[2]
 end
 
-function _poly_replace(expr::Symbolics.Num, atom_map::Dict{Any,Any}, vars)
-    if haskey(atom_map, expr)
-        # Replace the atom with the corresponding polynomial variable
-        idx = findfirst(isequal(expr), keys(atom_map))
-        return vars[idx]
+# Coprime integer coefficients with a "natural" sign, e.g. (1 - 2ν), not (2ν - 1).
+function _primitive_part(p)
+    cs = collect(Nemo.coefficients(p))
+    content = Nemo.QQ(reduce(gcd, numerator.(cs))) * inv(Nemo.QQ(reduce(lcm, denominator.(cs))))
+    c0 = Nemo.constant_coefficient(p)
+    npos, nneg = count(>(0), cs), count(<(0), cs)
+    flip = iszero(c0) ? (nneg > npos || (nneg == npos && first(cs) < 0)) : c0 < 0
+    s = flip ? -content : content
+    return Nemo.divexact(p, s), s
+end
+
+# p == coef * prod(f^e for (f, e) in factors)
+function _factor_poly(p)
+    fac = Nemo.factor(p)
+    coef = Nemo.constant_coefficient(Nemo.unit(fac))
+    factors = Any[]
+    for (f, e) in fac
+        g, s = _primitive_part(f)
+        coef *= s^e
+        push!(factors, (g, e))
+    end
+    sort!(factors; by=t -> (length(t[1]), string(t[1])))
+    return coef, factors
+end
+
+# Rough size of a rational function in factored form
+function _factored_size(q)
+    iszero(q) && return 0
+    total = 0
+    for p in (numerator(q), denominator(q)), (f, e) in _factor_poly(p)[2]
+        total += length(f) * e
+    end
+    return total
+end
+
+# Write S/(a*b) as qa/b + qb/a with single-term numerators, if possible
+function _split_sum(S, den)
+    for (i, (pa, ea)) in enumerate(den), (j, (pb, eb)) in enumerate(den)
+        i == j && continue
+        a, b = pa^ea, pb^eb
+        qa, r = divrem(S, a)
+        (iszero(qa) || iszero(r)) && continue
+        ok, qb = Nemo.divides(r, b)
+        ok && length(qa) == 1 && length(qb) == 1 && return (i, j, qa, qb)
+    end
+    return nothing
+end
+
+_coeff_num(c) = Symbolics.Num(_narrow(_QQ(c)))
+
+function _poly_to_num(p, atoms)
+    total = Symbolics.Num(0)
+    for (c, exps) in zip(Nemo.coefficients(p), Nemo.exponent_vectors(p))
+        term = _coeff_num(c)
+        for (a, n) in zip(atoms, exps)
+            n > 0 && (term *= _as_num(a)^n)
+        end
+        total += term
+    end
+    return total
+end
+
+_factor_product(factors, atoms) =
+    prod((_poly_to_num(p, atoms)^n for (p, n) in factors); init=Symbolics.Num(1))
+
+function _rebuild_factored(q, atoms, names, split)
+    iszero(q) && return Symbolics.Num(0)
+    cn, num = _factor_poly(numerator(q))
+    cd, den = _factor_poly(denominator(q))
+    c = cn * inv(cd)
+    top_coef, bot_coef = _coeff_num(numerator(c)), _coeff_num(denominator(c))
+    pre = prod(names; init=Symbolics.Num(1))
+
+    if split
+        for (k, (S, n)) in enumerate(num)
+            (n == 1 && length(S) > 1) || continue
+            hit = _split_sum(S, den)
+            hit === nothing && continue
+            i, j, qa, qb = hit
+            inner = _poly_to_num(qa, atoms) / _factor_product(den[j:j], atoms) +
+                _poly_to_num(qb, atoms) / _factor_product(den[i:i], atoms)
+            top = pre * top_coef * _factor_product(num[setdiff(eachindex(num), k)], atoms)
+            bot = bot_coef * _factor_product(den[setdiff(eachindex(den), [i, j])], atoms)
+            return (top / bot) * inner
+        end
     end
 
-    # Recursively replace arguments
-    new_args = [_poly_replace(arg, atom_map, vars) for arg in SU.arguments(expr)]
-    return maketerm(typeof(expr), SU.operation(expr), new_args, SU.metadata(expr))
+    return (pre * top_coef * _factor_product(num, atoms)) /
+        (bot_coef * _factor_product(den, atoms))
+end
+
+"""
+    groupfactors(expr; define=[], split=true)
+
+Put `expr` over a common denominator, cancel, and factor over the rationals.
+
+- `define = [A => definition]` writes the result using `A` where that makes it smaller.
+- `split = true` turns `(r^2 + s*t)/(r^2*t)` into `1/t + s/r^2` when it splits cleanly.
+
+Equations are factored side by side, arrays elementwise. Cancelled factors are
+assumed to be nonzero.
+"""
+function groupfactors(expr; define=Pair[], split=true)
+    atoms, K, gens = _fraction_setup(Any[expr; Any[last(d) for d in define]])
+    q = _to_fraction(expr, atoms, K, gens)
+    names = Symbolics.Num[]
+    for (name, definition) in define
+        d = _to_fraction(definition, atoms, K, gens)
+        (iszero(d) || _factored_size(d) == 0) && continue
+        for (step, symbol) in ((d, _as_num(name)), (inv(d), 1 / _as_num(name)))
+            while !iszero(q) && _factored_size(q * inv(step)) + 1 < _factored_size(q)
+                q *= inv(step)
+                push!(names, symbol)
+            end
+        end
+    end
+    return _rebuild_factored(q, atoms, names, split)
+end
+
+groupfactors(eq::Symbolics.Equation; kw...) =
+    groupfactors(eq.lhs; kw...) ~ groupfactors(eq.rhs; kw...)
+groupfactors(xs::AbstractArray; kw...) = map(x -> groupfactors(x; kw...), xs)
+
+"Exact check that two expressions are the same rational function of their atoms."
+function isequivalent(a, b)
+    atoms, K, gens = _fraction_setup(Any[a, b])
+    return _to_fraction(a, atoms, K, gens) == _to_fraction(b, atoms, K, gens)
 end

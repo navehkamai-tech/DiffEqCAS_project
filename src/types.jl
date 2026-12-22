@@ -12,6 +12,8 @@ const NodeId = Int
 const ConstraintId = Int
 const EqId = Int
 
+const _QQ = Rational{BigInt}
+
 const _GLOBAL_ID_COUNTER = Threads.Atomic{Int}(0)
 fresh_id() = Threads.atomic_add!(_GLOBAL_ID_COUNTER, 1) + 1
 
@@ -460,3 +462,54 @@ const cache_size = Ref{Int64}(16384)
 global cache = LRU{Any,Any}(maxsize=cache_size[])
 
 const mvf_enabled = Ref{Bool}(true)
+
+# ===========================================================================
+# residual types and satisfiability objects
+# ===========================================================================
+"""
+How hard one residual is, ordered from easy to hard. The `max` over a system's
+constraints is the system's form.
+ 
+  F_CONST      no variables
+  F_AFFINE     total degree 1
+  F_ALGEBRAIC  anything built from + * and constant powers / division that is not
+               affine: polynomials of degree >= 2, but also x^(1//2), x^-1,
+               1/(x+y). One tier on purpose: all of it reduces to a conjunction of
+               polynomial constraints (see the note in `_walk_shape!`).
+  F_GENERAL    anything else (transcendental, variable exponent, unknown op)
+"""
+@enum Form::Int8 F_CONST = 0 F_AFFINE = 1 F_ALGEBRAIC = 2 F_GENERAL = 3
+Base.isless(a::Form, b::Form) = Int(a) < Int(b)
+
+"""
+Which family of algorithms a system belongs to. Mutually exclusive.
+ 
+  C_BOUNDS      <= 1 variable, every constraint affine. Solved in closed form by
+                interval intersection (this is the old `exact`).
+  C_AFFINE      >= 2 variables, every constraint affine.
+  C_UNIVARIATE  1 variable, algebraic and not affine.
+  C_ALGEBRAIC   >= 2 variables, algebraic, not all affine.
+  C_GENERAL     contains a non-algebraic constraint. Paving only.
+"""
+@enum SysClass::Int8 C_BOUNDS C_AFFINE C_UNIVARIATE C_ALGEBRAIC C_GENERAL
+
+"What the dispatcher knows about a system. Cheap to build from cached shapes."
+struct SysInfo
+    class::SysClass
+    form::Form
+    nvars::Int
+end
+
+"Replaces CompFacts(exact, feasible[, algebraic]). `exact` is now `info.class === C_BOUNDS`."
+struct CompFacts
+    feasible::Bool
+    info::SysInfo
+end
+_with_feasible(f::CompFacts, ok::Bool) = CompFacts(ok, f.info)
+
+"What `_decide` receives. `constraints` has the probe first when there is one."
+struct _Sys
+    variables::Vector{Symbolics.Num}
+    constraints::Vector{Constraint}
+    info::SysInfo
+end

@@ -1,4 +1,6 @@
 
+_key_variables(key) = key isa Tuple ? key : (key,)
+
 # Accept raw relations (`x > 0`), SymRelations, or Constraints anywhere a
 # constraint is expected. Raw input gets `UNASSIGNED_ID`.
 _as_constraint(c::Constraint) = c
@@ -209,7 +211,7 @@ domain_components(domain::SymDomain) = copy(domain.blocks)
 
 # Returns :true (tautology, drop), :false (contradiction, infeasible), or :parameter (keep in restrictions)
 function _classify_non_iv_relation(rel::SymRelation)
-    val = SU.unwrap_const(Symbolics.unwrap(rel.residual))
+    val = SUT.unwrap_const(Symbolics.unwrap(rel.residual))
     if val isa Real
         op = _get_relation(rel)
         return op(val, 0) ? :true : :false

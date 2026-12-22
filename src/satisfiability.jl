@@ -142,70 +142,140 @@ mutable struct _Bnd
 end
 _Bnd() = _Bnd(-Inf, Inf, false, false)
 
-struct CompFacts
-    exact::Bool
-    feasible::Bool
-    algebraic::Bool
+struct _Sh
+    form::Form
+    a::Real
+    c::Real
 end
 
-# Result of contracting a block once with HC4 (cached under `_hkey(comp)`).
-#   :unsat   block infeasible
-#   :sat     every constraint inside-and-defined on `box` (box is non-empty)
-#   :unknown contracted, undecided
-struct _Hc4Result
-    status::Symbol
-    box::Vector{_BI}
+const _GENERAL_SH = _Sh(F_GENERAL, 0, 0)
+const _ALGEBRAIC_SH = _Sh(F_ALGEBRAIC, 0, 0)
+
+# `nothing` when both operands are constant or affine; otherwise the worse sentinel.
+function _worse(x::_Sh, y::_Sh)
+    f = max(x.form, y.form)
+    return f === F_GENERAL ? _GENERAL_SH : f === F_ALGEBRAIC ? _ALGEBRAIC_SH : nothing
 end
 
-# update to handle parameters by querying the context and the cache
-function _affine_coefficients(expr, iv)
-    res = _affine_walk(Symbolics.unwrap(expr), Symbolics.unwrap(iv))
-    (res === nothing || isequal(res[1], 0)) && return nothing
-    return res
+function _sh_add(x::_Sh, y::_Sh)::_Sh
+    w = _worse(x, y)
+    w === nothing || return w
+    return _Sh(max(x.form, y.form), x.a + y.a, x.c + y.c)
 end
 
-function _affine_walk(expr, iv)
-    isequal(expr, iv) && return (1, 0)
-    any(w -> isequal(Symbolics.unwrap(w), iv), _vars_of(expr)) || return (0, expr)
-    SU.iscall(expr) || return nothing
+function _sh_neg(x::_Sh)::_Sh
+    x.form >= F_ALGEBRAIC && return x
+    return _Sh(x.form, -x.a, -x.c)
+end
 
-    op = SU.operation(expr)
-    args = SU.arguments(expr)
+# Only reached with both operands constant or affine. One of them must be
+# constant (a == 0) for the result to stay affine, and then this is the formula.
+function _sh_mul(x::_Sh, y::_Sh)::_Sh
+    w = _worse(x, y)
+    w === nothing || return w
+    (x.form === F_CONST || y.form === F_CONST) || return _ALGEBRAIC_SH
+    return _Sh(max(x.form, y.form), x.c * y.a + y.c * x.a, x.c * y.c)
+end
 
-    if op === (+)
-        parts = [_affine_walk(arg, iv) for arg in args]
-        any(isnothing, parts) && return nothing
-        return (sum(p[1] for p in parts), sum(p[2] for p in parts))
-    elseif op === (-)
-        parts = [_affine_walk(arg, iv) for arg in args]
-        any(isnothing, parts) && return nothing
-        length(parts) == 1 && return (-parts[1][1], -parts[1][2])
-        length(parts) == 2 && return (parts[1][1] - parts[2][1], parts[1][2] - parts[2][2])
-    elseif op === (*)
-        parts = [_affine_walk(arg, iv) for arg in args]
-        any(isnothing, parts) && return nothing
-        var_parts = filter(p -> !isequal(p[1], 0), parts)
-        length(var_parts) > 1 && return nothing
-        c = prod(p[2] for p in parts if isequal(p[1], 0); init=1)
-        isempty(var_parts) && return (0, c)
-        vp = only(var_parts)
-        return (vp[1] * c, vp[2] * c)
-    elseif op === (/) && length(args) == 2
-        lhs, rhs = _affine_walk(args[1], iv), _affine_walk(args[2], iv)
-        (lhs === nothing || rhs === nothing) && return nothing
-        isequal(rhs[1], 0) && !isequal(rhs[2], 0) &&
-            return (lhs[1] / rhs[2], lhs[2] / rhs[2])
+function _sh_div(x::_Sh, y::_Sh)::_Sh
+    w = _worse(x, y)
+    w === nothing || return w
+    (y.form === F_CONST && !iszero(y.c)) || return _ALGEBRAIC_SH
+    k = _inv(y.c)
+    return _Sh(x.form, x.a * k, x.c * k)
+end
+
+function _walk_shape!(vars::Vector{Any}, e)::_Sh
+    if !SUT.iscall(e)                                   # number, @constant, or a bare symbol
+        v = _const_value(e)
+        v !== nothing && return _Sh(F_CONST, 0, v)
+        _in(e, vars) || push!(vars, e)
+        return _Sh(F_AFFINE, 1, 0)
     end
-    return nothing
+    if _atomic(e)                                      # x(t), D(x(t)), p(t), x(t)[1]
+        _in(e, vars) || push!(vars, e)
+        return _Sh(F_AFFINE, 1, 0)
+    end
+
+    op = SUT.operation(e)
+    args = SUT.arguments(e)
+    if op === (+)
+        return reduce(_sh_add, (_walk_shape!(vars, a) for a in args))
+    elseif op === (*)
+        return reduce(_sh_mul, (_walk_shape!(vars, a) for a in args))
+    elseif op === (-)
+        length(args) == 1 && return _sh_neg(_walk_shape!(vars, args[1]))
+        length(args) == 2 || return _GENERAL_SH
+        return _sh_add(_walk_shape!(vars, args[1]), _sh_neg(_walk_shape!(vars, args[2])))
+    elseif op === (/) && length(args) == 2
+        return _sh_div(_walk_shape!(vars, args[1]), _walk_shape!(vars, args[2]))
+    elseif op === (^) && length(args) == 2
+        p = _const_value(args[2])
+        p === nothing && return _GENERAL_SH            # variable exponent: exponential, not algebraic
+        b = _walk_shape!(vars, args[1])
+        (b.form === F_GENERAL || b.form === F_CONST) && return _GENERAL_SH
+        p == 1 && return b
+        p == 0 && return _Sh(F_CONST, 0, 1)
+        # Integer powers >= 2, negative powers and fractional powers are all
+        # "algebraic". Turning the latter two into polynomial constraints (new
+        # variable y with y^q = x, cleared denominators, plus the domain
+        # conditions x >= 0 / denominator != 0) is a preprocessing step of whatever
+        # algorithm consumes the system, not a different kind of system.
+        return _ALGEBRAIC_SH
+    end
+    return _GENERAL_SH      # transcendental or unknown: no need to look inside
 end
 
-# (a, c) with residual == a*v + c, both plain numbers, a != 0; else `nothing`.
-function _numeric_affine(expr, v::Symbolics.Num)
-    aff = _affine_coefficients(expr, v)
-    aff === nothing && return nothing
-    a, c = _const_value(aff[1]), _const_value(aff[2])
-    (a === nothing || c === nothing || a == 0) && return nothing
-    return Float64(a), Float64(c)
+"""
+Relation-independent description of one residual. When `lin`, the residual is
+exactly `a*var + c` (a univariate affine bound; `a != 0` because trivial relations are filtered upstream).
+"""
+struct _Shape
+    form::Form
+    nvars::Int            # only meaningful when form !== F_GENERAL (general nodes are not walked into)
+    var::Any              # the unwrapped variable when nvars == 1, else nothing
+    lin::Bool
+    a::Float64
+    c::Float64            # for F_CONST this is the constant's value
+end
+
+function _shape(c::Constraint)::_Shape
+    u = Symbolics.unwrap(c.relation.residual)
+    key = (:shape, u)                      # no _env(): shapes do not depend on tolerances
+    hit = get(cache, key, nothing)
+    hit === nothing || return hit::_Shape
+    vars = Any[]
+    sh = _walk_shape!(vars, u)
+    nv = length(vars)
+    a = sh.form <= F_AFFINE ? Float64(sh.a) : 0.0
+    cc = sh.form <= F_AFFINE ? Float64(sh.c) : 0.0
+    lin = nv == 1 && sh.form === F_AFFINE && isfinite(a) && isfinite(cc)   # a != 0: trivial relations never get here
+    shape = _Shape(sh.form, nv, nv == 1 ? vars[1] : nothing, lin, a, cc)
+    cache[key] = shape
+    return shape
+end
+
+# ===========================================================================
+# C. Classification
+# ===========================================================================
+function _classify(form::Form, nvars::Int)::SysClass
+    form >= F_GENERAL && return C_GENERAL
+    form <= F_AFFINE && return nvars >= 2 ? C_AFFINE : C_BOUNDS
+    return nvars <= 1 ? C_UNIVARIATE : C_ALGEBRAIC
+end
+
+"""
+Class of the system `constraints` over `variables`. Only cache lookups once the
+shapes exist, so it is cheap enough to call per query (e.g. per probe).
+`nvars` is taken from `variables`, which the caller already has.
+"""
+function _sysinfo(variables, constraints)::SysInfo
+    form = F_CONST
+    for c in constraints
+        form = max(form, _shape(c).form)
+    end
+    nv = length(variables)
+    return SysInfo(_classify(form, nv), form, nv)
 end
 
 # Intersect with `a*x + c ⋈ 0`; false if the interval became empty.
@@ -252,39 +322,25 @@ function _bound_evidence(b::_Bnd, exact::Bool)::Evidence
     return _tighten(Evidence(_bi(b.lo, b.hi), b.slo, b.shi, neg, zer, pos, false))
 end
 
-# FIX: CompFacts is (exact, feasible, algebraic); the old call had the first two swapped.
 function _compute_facts(comp::Comp)::CompFacts
     ckey = (comp.key, ())
+    info = _sysinfo(comp.variables, comp.constraints)
+    exact = info.class === C_BOUNDS
     bnds = Dict{Symbolics.Num,_Bnd}(v => _Bnd() for v in comp.variables)
     feasible = true
-    exact = true
     for c in comp.constraints
         rel = c.relation.relation
-        r = Symbolics.unwrap(c.relation.residual)
-        vs = _vars_of(r)
-        if isempty(vs)                                  # constant constraint
-            val = _const_value(r)
-            val === nothing || _holds(rel, val) || (feasible = false)
-            continue
+        sh = _shape(c)
+        _store!(Symbolics.unwrap(c.relation.residual), ckey, _seed_evidence(rel))
+        if sh.lin                                          # univariate affine bound (sound even in a bigger block)
+            _tighten_bound!(bnds[_as_num(sh.var)], sh.a, sh.c, rel) || (feasible = false)
         end
-        _store!(r, ckey, _seed_evidence(rel))               # the constraint's own residual
-        if length(vs) == 1 && rel !== _NE
-            aff = _numeric_affine(r, vs[1])
-            if aff !== nothing
-                _tighten_bound!(bnds[vs[1]], aff[1], aff[2], rel) || (feasible = false)
-                continue
-            end
-        end
-        exact = false
     end
-    vars = Dict{Symbolics.Num,Evidence}()
     for v in comp.variables
-        evidence = feasible ? _bound_evidence(bnds[v], exact) : _EMPTY_EVIDENCE
-        vars[v] = evidence
-        _store!(Symbolics.unwrap(v), ckey, evidence)
+        ev = feasible ? _bound_evidence(bnds[v], exact) : _EMPTY_EVIDENCE
+        _store!(Symbolics.unwrap(v), ckey, ev)
     end
-    algebraic = all(c -> _is_algebraic(c.relation.residual), comp.constraints)
-    facts = CompFacts(exact, feasible, algebraic)
+    facts = CompFacts(feasible, info)
     cache[_fkey(comp)] = facts
     return facts
 end
@@ -451,9 +507,9 @@ function _derive(u, ctx::Ctx)::Evidence
     for comp in ctx.comps
         _in(v, comp.variables) && return _leaf_evidence(v, comp)
     end
-    SU.iscall(u) || return Evidence()                       # unconstrained symbol / parameter
-    op = SU.operation(u)
-    args = SU.arguments(u)
+    SUT.iscall(u) || return Evidence()                       # unconstrained symbol / parameter
+    op = SUT.operation(u)
+    args = SUT.arguments(u)
     kids = Evidence[_infer_evidence(a, _restrict_ctx(ctx, a)) for a in args]
     return _combine(op, args, kids)
 end
@@ -499,7 +555,7 @@ function _hc4_refine!(comp::Comp)::_Contracted
         ivs = _BI[_leaf_evidence(v, comp).outer for v in comp.variables]
         res = if any(isempty_interval, ivs)
             _infeasible(length(ivs))
-        elseif facts.exact
+        elseif facts.info.class === C_BOUNDS
             # Every constraint is a univariate affine bound, already folded into
             # `ivs` with its strictness. HC4 cannot see strictness through a closed
             # box, so this shortcut is needed, not just an optimisation.
@@ -510,8 +566,7 @@ function _hc4_refine!(comp::Comp)::_Contracted
         cache[key] = res
     end
 
-    res.status === :unsat &&
-        (cache[_fkey(comp)] = CompFacts(facts.exact, false, facts.algebraic))
+    res.status === :unsat && (cache[_fkey(comp)] = _with_feasible(facts, false))
 
     ckey = _ctx_key(comp)
     for (i, v) in enumerate(comp.variables)
@@ -545,24 +600,27 @@ function _joint_system(comps::Vector{Comp}, params::Vector{Constraint}, extra_va
     return (variables=variables, ivs=ivs, constraints=constraints)
 end
 
-# ---------------------------------------------------------------------------
-# Expression-specific strategies
-# ---------------------------------------------------------------------------
-# Each strategy is `(u, ctx, evidence) -> Evidence` and must return only sound facts
-# (it may refine `evidence`; the pipeline merges the result). 
-# Planned: single variable polynomials (Sturm), centered/mean-value forms. 
-# Affine expressions need none: their variable bounds are exact and handled by stages 3 and 7.
-
-const _STRATEGIES = Function[]
+# One probe: "can `u` have sign `w` in this context?"
+function _probe(u, w::Symbol, sys, box)::Answer
+    probe = Constraint(0, SymRelation(u, _rel_from_want(w)))
+    cs = vcat(Constraint[probe], sys.constraints)       # probe first: it must never be dropped
+    contracted = _contract(box, cs, sys.variables)
+    system = _Sys(sys.variables, cs, _sysinfo(sys.variables, cs))
+    if w === :zero && contracted.status === :unknown &&
+        !contracted.prep.dropped && !isempty(contracted.prep.tapes)
+        # The probe is first, so tape 1 and its residual are the equality being
+        # queried. Do not build a certificate if anything was dropped.
+        cert = _ZeroCertificate(probe.relation.residual, sys.variables,
+            contracted.prep.tapes[1]; others=contracted.prep.tapes[2:end])
+        return _to_answer(_decide(system, contracted; certify=cert))
+    end
+    return _to_answer(_decide(system, contracted))
+end
 
 function _expr_evidence(expr, ctx::Ctx, want::Tuple)::Evidence
     u = Symbolics.unwrap(expr)
     evidence = _infer_evidence(u, ctx)
     _decided(evidence, want) && return evidence
-    for strategy in _STRATEGIES
-        evidence = _store!(u, ctx.key, strategy(u, ctx, evidence))
-        _decided(evidence, want) && return evidence
-    end
 
     # Refining the blocks publishes tighter variable bounds, so interval
     # inference on `u` may now decide without any probe.
@@ -575,19 +633,7 @@ function _expr_evidence(expr, ctx::Ctx, want::Tuple)::Evidence
     miss = Symbol[]
     for w in want
         _answer(evidence, w) !== Undetermined && continue
-        probe = Constraint(0, SymRelation(u, _rel_from_want(w)))
-        # probe first: it is the one constraint that must never be dropped
-        contracted = _contract(box, vcat(Constraint[probe], sys.constraints), sys.variables)
-        if w === :zero && contracted.status === :unknown &&
-            !contracted.prep.dropped && !isempty(contracted.prep.tapes)
-            # The probe is first, so tape 1 and its residual are the equality
-            # being queried. Do not build a certificate if anything was dropped.
-            cert = _ZeroCertificate(probe.relation.residual, sys.variables,
-                contracted.prep.tapes[1]; others=contracted.prep.tapes[2:end])
-            ans = _to_answer(_pave_contracted(contracted; certify=cert))
-        else
-            ans = _to_answer(_pave_contracted(contracted))
-        end
+        ans = _probe(u, w, sys, box)
         if ans === Undetermined
             push!(miss, w)
         else
@@ -639,7 +685,9 @@ function _sat_comp(comp::Comp)::Answer
     key = (:sat, comp.key, _env())
     hit = get(cache, key, nothing)
     hit === nothing || return hit
-    ans = _to_answer(_pave_contracted(_hc4_refine!(comp)))
+    c = _hc4_refine!(comp)
+    sys = _Sys(comp.variables, comp.constraints, _facts(comp).info)
+    ans = _to_answer(_decide(sys, c))
     cache[key] = ans
     return ans
 end
@@ -707,10 +755,10 @@ end
 I doubt the usefulness of some of these helpers since predicate functions 
 require a single argument, so would have to be defined inside the context of another function
 these could still make it a bit simpler I suppose
-=#
 
-# note: has an error that I'm not fixing right now, since I haven't updated the function in a while and will need to get back to it.
-# the relevant testitem is "sat: DESys helpers"
+note: has an error that I'm not fixing right now, since I haven't updated the function in a while and will need to get back to it.
+the relevant testitem is "sat: DESys helpers"
+=#
 """
 Return syntactic numerator-factor candidates shared by every addend.
 This function deliberately does not decide whether a factor is cancellable. It
@@ -739,7 +787,7 @@ function common_divisors(expr, sys::DESys)
     # avoidable type conversions during division.
     [
         wrap(factor) for factor in _ordered_unique(shared)
-                         if !(SU.unwrap_const(Symbolics.unwrap(factor)) isa Number)
+                         if !(SUT.unwrap_const(Symbolics.unwrap(factor)) isa Number)
     ]
 end
 

@@ -11,8 +11,6 @@ _in(x, d::AbstractDict) = haskey(d, x)
 # Curried form, handy with any/filter/etc.
 _in(itr) = x -> _in(x, itr)
 
-_key_variables(key) = key isa Tuple ? key : (key,)
-
 # Symbolic values may return symbolic expressions from `==`, so use `isequal`.
 _contains_equal(values, target) = any(value -> isequal(value, target), values)
 
@@ -22,26 +20,26 @@ _inv(c) = c isa Integer ? 1//c : inv(c)
 
 # D of a variable, of x(t), or of nested D of those, behaves like a leaf.
 function _is_atomic(a)
-    SU.iscall(a) || return true
-    op = SU.operation(a)
-    op isa SU.BasicSymbolic && return true     # unknown function x(t)
+    SUT.iscall(a) || return true
+    op = SUT.operation(a)
+    op isa SUT.BasicSymbolic && return true     # unknown function x(t)
     op isa Symbolics.Differential &&
-        return _is_atomic(SU.arguments(a)[1])
+        return _is_atomic(SUT.arguments(a)[1])
     return false
 end
 
 function _is_transparent_diff(expr)
-    op = SU.operation(expr)
+    op = SUT.operation(expr)
     return op isa Symbolics.Differential &&
-        _is_atomic(SU.arguments(expr)[1])
+        _is_atomic(SUT.arguments(expr)[1])
 end
 
 _atomic(a) = _is_atomic(_strip_getindex(a))
 
 # x(t)[1] -> x(t)
 function _strip_getindex(v)
-    while SU.iscall(v) && SU.operation(v) === getindex
-        v = SU.arguments(v)[1]
+    while SUT.iscall(v) && SUT.operation(v) === getindex
+        v = SUT.arguments(v)[1]
     end
     return v
 end
@@ -51,7 +49,7 @@ function _var_kind(v)
     v = _strip_getindex(v)
     MTK.isparameter(v) && return :p   # check first: p(t) is a call too
     MTK.isconstant(v) && return :c
-    SU.iscall(v) && return :d   # x(t), D(x(t)), ...
+    SUT.iscall(v) && return :d   # x(t), D(x(t)), ...
     return :i                                     # bare non-parameter symbol, e.g. t
 end
 
@@ -103,6 +101,33 @@ function _ordered_unique(values)
     return _push_unique!(result, values)
 end
 
+# Literal value of a constant node. Anything symbolic (including @constants, unlike
+# `_const_value`) is returned unwrapped.
+_literal(x) = SUT.unwrap_const(Symbolics.unwrap(x))
+
+const ALGEBRAIC_OPS = Set([+, *, ^])
+
+# Arithmetic that factoring can see through. Anything else (sin, sqrt, x^a, D(u)) is an atom.
+function _is_arithmetic(x)
+    SUT.iscall(x) || return false
+    op = SUT.operation(x)
+    (op === (/) || op === (-)) && return true
+    op in ALGEBRAIC_OPS || return false
+    op === (^) || return true
+    n = _literal(SUT.arguments(x)[2])
+    return n isa Real && isinteger(n)
+end
+
+# Push the distinct non-arithmetic leaves of `expr` into `atoms`.
+function _collect_atoms!(atoms, expr)
+    x = _literal(expr)
+    x isa Number && return atoms
+    _is_arithmetic(x) || return _push_unique!(atoms, (x,))
+    args = SUT.arguments(x)
+    foreach(a -> _collect_atoms!(atoms, a), SUT.operation(x) === (^) ? args[1:1] : args)
+    return atoms
+end
+
 function D(vars...)
     # 1. Sort the provided variables alphabetically right away
     sorted_vars = sort(collect(vars), by=string)
@@ -112,18 +137,18 @@ function D(vars...)
 end
 
 function _has_derivative(expr)
-    SU.iscall(expr) || return false
-    SU.operation(expr) isa Symbolics.Differential && return true
-    return any(_has_derivative, SU.arguments(expr))
+    SUT.iscall(expr) || return false
+    SUT.operation(expr) isa Symbolics.Differential && return true
+    return any(_has_derivative, SUT.arguments(expr))
 end
 
 # Does the expression contain a dependent variable, including inside derivatives?
 function _has_depvar(expr)
-    SU.iscall(expr) || return false          # bare leaf: independent/parameter/constant
-    op = SU.operation(expr)
-    args = SU.arguments(expr)
+    SUT.iscall(expr) || return false          # bare leaf: independent/parameter/constant
+    op = SUT.operation(expr)
+    args = SUT.arguments(expr)
     op isa Symbolics.Differential && return _has_depvar(args[1])
-    op isa SU.Symbolic && return _var_kind(expr) === :d   # x(t) vs p(t)
+    op isa SUT.Symbolic && return _var_kind(expr) === :d   # x(t) vs p(t)
     return any(_has_depvar, args)
 end
 
@@ -132,7 +157,7 @@ end
 function _has_depvar_or_diff(expr, sys::DESys)
     dvs = [Symbolics.unwrap(d) for d in sys.dvs]
     walk(e) = any(d -> isequal(d, e), dvs) ||
-        (SU.iscall(e) && (SU.operation(e) isa Differential || any(walk, SU.arguments(e))))
+        (SUT.iscall(e) && (SUT.operation(e) isa Differential || any(walk, SUT.arguments(e))))
     return walk(Symbolics.unwrap(expr))
 end
 
@@ -158,13 +183,31 @@ end
 
 function _const_value(leaf)
     u = Symbolics.unwrap(leaf)
-    v = SU.unwrap_const(u)
+    v = SUT.unwrap_const(u)
     v isa Real && return v
     if MTK.isconstant(u) && MTK.hasdefault(u)
-        d = SU.unwrap_const(Symbolics.unwrap(MTK.getdefault(u)))
+        d = SUT.unwrap_const(Symbolics.unwrap(MTK.getdefault(u)))
         return d isa Real ? d : nothing
     end
     return nothing
+end
+
+function _free_coeff(expr)
+    # Base case: literal number or MTK constant with default value
+    c = _const_value(expr)
+    c !== nothing && return c
+
+    u = Symbolics.unwrap(expr)
+
+    # Recursive case: expression tree node (e.g. +, *, ^)
+    if SUT.istree(u)
+        op = SUT.operation(u)
+        args = SUT.arguments(u)
+        return op(map(_free_coeff, args)...)
+    end
+
+    # Leaf variable with no constant default value
+    return 0
 end
 
 function _classify_residual(expanded, rel::Symbol)::Symbol
@@ -196,6 +239,33 @@ function _canonicalize(res::Symbolics.Num, rel::Symbol)
     return scaled, (c < 0 ? _flip_relation(rel) : rel)
 end
 
+# Exact rational value of an expression that contains only numbers and
+# `@constants` with real defaults (mirrors the evaluation in `_classify_residual`).
+# Returns `nothing` if anything else appears (e.g. a parameter).
+function _exact_rational(expr)
+    u = Symbolics.unwrap(expr)
+    vals = Dict{Any,Any}()
+    for v in _vars_of(u)
+        uv = Symbolics.unwrap(v)
+        _var_kind(uv) === :c || return nothing
+        c = _const_value(uv)
+        c === nothing && return nothing
+        vals[uv] = c
+    end
+    val = _const_value(Symbolics.simplify(Symbolics.substitute(u, vals)))
+    val isa Real || return nothing
+    (val isa AbstractFloat && !isfinite(val)) && return nothing
+    return _QQ(val)
+end
+
+# Use Int literals when they fit, so rebuilt residuals match what the rest of
+# the pipeline produces.
+function _narrow(q::_QQ)
+    n, d = numerator(q), denominator(q)
+    (typemin(Int) <= n <= typemax(Int) && d <= typemax(Int)) || return q
+    return isone(d) ? Int(n) : Int(n) // Int(d)
+end
+
 #TODO: deprecate and replace call sites with checks using `MTK.isparameter``
 function extract_parameters(list::Tuple)
     symbols = Symbolics.Num[]
@@ -224,10 +294,10 @@ function extract_parameters(list::Tuple)
 end
 
 function get_base_op(expr)
-    if SU.iscall(expr)
-        op = SU.operation(expr)
+    if SUT.iscall(expr)
+        op = SUT.operation(expr)
         if op == getindex
-            return get_base_op(SU.arguments(expr)[1])
+            return get_base_op(SUT.arguments(expr)[1])
         end
         return op
     end
@@ -239,8 +309,8 @@ function _count_nodes(node)
 
     if hasmethod(TermInterface.isexpr, Tuple{typeof(node)}) && TermInterface.isexpr(node)
         count += sum(_count_nodes(c) for c in TermInterface.children(node); init=0)
-    elseif SU.iscall(node)
-        count += sum(_count_nodes(c) for c in SU.arguments(node); init=0)
+    elseif SUT.iscall(node)
+        count += sum(_count_nodes(c) for c in SUT.arguments(node); init=0)
     end
 
     return count
@@ -349,11 +419,11 @@ end
 
 function _numeric_factor(term)
     u = Symbolics.unwrap(term)
-    val = SU.unwrap_const(u)
+    val = SUT.unwrap_const(u)
     val isa Real && return val
-    if SU.iscall(u) && SU.operation(u) === (*)
-        for arg in SU.arguments(u)
-            v = SU.unwrap_const(arg)
+    if SUT.iscall(u) && SUT.operation(u) === (*)
+        for arg in SUT.arguments(u)
+            v = SUT.unwrap_const(arg)
             v isa Real && return v
         end
     end

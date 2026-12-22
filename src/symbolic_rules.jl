@@ -106,7 +106,7 @@ const ABSOLUTE_VALUE_RULES = [
 
 
 function is_array_literal(x)
-    return SU.iscall(x) && SU.operation(x) === SU.array_literal
+    return SUT.iscall(x) && SUT.operation(x) === SUT.array_literal
 end
 
 # 2. Define the rule arrays as constants
@@ -127,8 +127,8 @@ const diff_op_rules = [
 ]
 
 const dirac_rules = [
-    @rule(Dirac(~x) => is_array_literal(~x) ? prod([Symbolics.unwrap(Dirac(Symbolics.wrap(el), 0)) for el in SU.arguments(~x)[2:end]]) : nothing),
-    @rule(Dirac(~x, ~n) => (is_array_literal(~x) && ~n isa AbstractArray) ? prod([Symbolics.unwrap(Dirac(Symbolics.wrap(el_x), el_n)) for (el_x, el_n) in zip(SU.arguments(~x)[2:end], ~n)]) : nothing),
+    @rule(Dirac(~x) => is_array_literal(~x) ? prod([Symbolics.unwrap(Dirac(Symbolics.wrap(el), 0)) for el in SUT.arguments(~x)[2:end]]) : nothing),
+    @rule(Dirac(~x, ~n) => (is_array_literal(~x) && ~n isa AbstractArray) ? prod([Symbolics.unwrap(Dirac(Symbolics.wrap(el_x), el_n)) for (el_x, el_n) in zip(SUT.arguments(~x)[2:end], ~n)]) : nothing),
     @rule(Dirac(~x) => Dirac(~x, 0)),
     @rule(Dirac(-(~x), ~n) => (-1)^(~n)*Dirac(~x, ~n)),
     @acrule(Dirac(~a::notavariable * ~x, ~n) => Dirac(~x, ~n) / (abs(~a) * (~a)^(~n))),
@@ -154,4 +154,4 @@ const heaviside_rules = [
 ]
 
 # 3. Create the single, compiled rewriter constant
-const SPECIAL_REWRITER = SU.Postwalk(SU.Chain(vcat(diff_op_rules, dirac_rules, heaviside_rules)))
+const SPECIAL_REWRITER = SUT.Postwalk(SUT.Chain(vcat(diff_op_rules, dirac_rules, heaviside_rules)))

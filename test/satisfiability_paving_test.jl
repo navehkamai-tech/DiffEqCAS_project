@@ -2124,18 +2124,3 @@ end
         @test fresh(() -> CAS.satisfiable(cs_dropped)) !== Yes
     end
 end
-
-# ===========================================================================
-#                    known issues (read the comment on each)
-# ===========================================================================
-@testitem "known issues" tags=[:known_issues] setup=[SatSetup] begin
-    using Symbolics, Random
-    # `_pkey` reads `c.key`, but `Constraint` has no `key` field (it lives on `c.relation.key`).
-    # Harmless while `params` is always empty; breaks the moment a parameter constraint is used.
-    @test_broken CAS._pkey([C(x, >)]) isa Tuple
-
-    # `_s_pow(a, p)` sends integer-valued exponents with |p| >= 1_000_000 down the "non-integer"
-    # branch, where a negative base is declared impossible. (-3)^2_000_000 is positive (or +Inf),
-    # so a negative-only base ends up with *no* possible sign, which reads as "empty" downstream.
-    @test_broken CAS._s_pow(CAS._Signs(true, false, false), 2_000_000).pos
-end

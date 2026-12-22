@@ -50,14 +50,14 @@ function custom_rewrite(expr, var_map, J_inv, new_ivs, old_u, new_u, dv_funcs, c
     end
 
     # Base case: if it's not a tree (like a standalone x), replace if mapped
-    if !SU.iscall(expr)
+    if !SUT.iscall(expr)
         res = haskey(var_map, expr) ? var_map[expr] : expr
         cache[expr] = res
         return res
     end
 
-    op = SU.operation(expr)
-    args = SU.arguments(expr)
+    op = SUT.operation(expr)
+    args = SUT.arguments(expr)
 
     # Intercept dependent variables (e.g., changing u(x,y) to u(r,θ))
     # Done top-down, skipping the arguments inside so they never become polar coordinates.
@@ -161,7 +161,7 @@ function substitute_dvs(expr, old_dvs, dv_exprs, ivs, cache=Dict())
         return cache[expr]
     end
 
-    if !SU.iscall(expr)
+    if !SUT.iscall(expr)
         cache[expr] = expr
         return expr
     end
@@ -169,12 +169,12 @@ function substitute_dvs(expr, old_dvs, dv_exprs, ivs, cache=Dict())
     idx = nothing
     for (i, dv) in enumerate(old_dvs)
         if isequal(get_base_op(expr), get_base_op(dv))
-            if isequal(SU.operation(expr), getindex) && isequal(SU.operation(dv), getindex)
-                if isequal(SU.arguments(expr)[2:end], SU.arguments(dv)[2:end])
+            if isequal(SUT.operation(expr), getindex) && isequal(SUT.operation(dv), getindex)
+                if isequal(SUT.arguments(expr)[2:end], SUT.arguments(dv)[2:end])
                     idx = i
                     break
                 end
-            elseif isequal(SU.operation(expr), SU.operation(dv))
+            elseif isequal(SUT.operation(expr), SUT.operation(dv))
                 idx = i
                 break
             end
@@ -183,19 +183,19 @@ function substitute_dvs(expr, old_dvs, dv_exprs, ivs, cache=Dict())
 
     if idx !== nothing
         curr = expr
-        while isequal(SU.operation(curr), getindex)
-            curr = SU.arguments(curr)[1]
+        while isequal(SUT.operation(curr), getindex)
+            curr = SUT.arguments(curr)[1]
         end
 
-        args = SU.arguments(curr)
+        args = SUT.arguments(curr)
         arg_sub = Dict(wrap.(ivs) .=> wrap.(args))
         res = unwrap(substitute(wrap(dv_exprs[idx]), arg_sub))
         cache[expr] = res
         return res
     end
 
-    op = SU.operation(expr)
-    args = SU.arguments(expr)
+    op = SUT.operation(expr)
+    args = SUT.arguments(expr)
     new_args = [substitute_dvs(a, old_dvs, dv_exprs, ivs, cache) for a in args]
 
     if all(a === b for (a, b) in zip(args, new_args))

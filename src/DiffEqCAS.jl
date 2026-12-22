@@ -7,8 +7,9 @@ module DiffEqCAS
 # so design choices must be made with that in mind
 
 using Symbolics
+import Nemo
 using LinearAlgebra
-
+using RowEchelon
 import ModelingToolkit as MTK
 using DynamicQuantities
 using IntervalBoxes
@@ -19,9 +20,10 @@ using Base.MathConstants
 using StaticArrays
 using Base.Threads
 using IntervalArithmetic
-
+import ManifoldsBase as Manifolds
+using Combinatorics: permutations, combinations
 import Symbolics: unwrap, wrap, jacobian, simplify, substitute, get_variables
-import SymbolicUtils as SU
+import SymbolicUtils as SUT
 import SymbolicUtils: maketerm, @rule, @acrule
 const SUType = SymbolicUtils.BasicSymbolicImpl.var"typeof(BasicSymbolicImpl)"
 import Base.MathConstants as MC
@@ -56,7 +58,7 @@ export display_pde, display_expr
 # Rules, Divisibility & Simplification
 export @expr, Dirac, Heaviside, SPECIAL_REWRITER, normalize_expr, D
 export factor_evidence, factor_sign, factor_divisibility, common_divisors
-export simplify_system
+export simplify_system, groupfactors, isequivalent
 
 # Transformations & Special Algorithms
 export change_dvs!, change_ivs!, change_parameters!
@@ -73,6 +75,7 @@ using .Constants
 include("types.jl")
 include("utils.jl")
 include("algebra.jl")
+include("linear_algebra.jl")
 
 # ---------------------------------------------------------------------------
 # Layer 2: Domain & satisfiability (Symbolic Topology & Paving Engine)

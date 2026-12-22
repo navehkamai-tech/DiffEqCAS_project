@@ -45,7 +45,7 @@ _normalize_restriction(r::SymRelation) = SymRelation(normalize_expr(r.residual),
 
 function classify_residuals!(residuals, ctx::SimplifyContext)
     for (i, res) in enumerate(residuals)
-        v = SU.unwrap_const(unwrap(res))
+        v = SUT.unwrap_const(unwrap(res))
         local class
         if v isa Number
             iszero(v) ? class = :identity : class = :contradiction

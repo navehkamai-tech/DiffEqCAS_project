@@ -128,8 +128,6 @@ function _give_confine(rel)
         return _bi(0.0, Inf)
     elseif rel === _EQ
         return _bi(0.0, 0.0)
-    elseif rel === _NE
-        return _entire_bi()
     end
     throw(ArgumentError("Argument must be a supported relation, got $rel"))
 end
@@ -211,8 +209,8 @@ function _compile_hc4_residual(root_residual, rel::Symbol, variables)
 
     function _collect_postorder!(expr)
         haskey(node_to_idx, expr) && return
-        if !SU.iscall(expr)
-            val = SU.unwrap_const(expr)
+        if !SUT.iscall(expr)
+            val = SUT.unwrap_const(expr)
             if val isa Real
                 push!(constants, _const_interval(val))
                 node_to_idx[expr] = num_vars + length(constants)
@@ -222,7 +220,7 @@ function _compile_hc4_residual(root_residual, rel::Symbol, variables)
             end
         end
 
-        for arg in SU.arguments(expr)
+        for arg in SUT.arguments(expr)
             _collect_postorder!(arg)
         end
 
@@ -246,8 +244,8 @@ function _compile_hc4_residual(root_residual, rel::Symbol, variables)
 
     for (idx, expr) in enumerate(call_nodes)
         out_idx = num_vars + num_consts + idx
-        op = SU.operation(expr)
-        args = SU.arguments(expr)
+        op = SUT.operation(expr)
+        args = SUT.arguments(expr)
         arity = length(args)
 
         if op === (+) || op === (*)
@@ -259,7 +257,7 @@ function _compile_hc4_residual(root_residual, rel::Symbol, variables)
             end_pos = length(nary_args)
             instructions[idx] = _TapeInstruction(opcode, out_idx, start_pos, end_pos)
         elseif op === (^)
-            exp_val = SU.unwrap_const(args[2])
+            exp_val = SUT.unwrap_const(args[2])
             if exp_val isa Integer
                 instructions[idx] = _TapeInstruction(OP_POW_INT, out_idx, node_to_idx[args[1]], Int(exp_val))
             else
