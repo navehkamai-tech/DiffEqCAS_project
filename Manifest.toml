@@ -879,10 +879,10 @@ version = "0.1.4"
 
 [[deps.Integrals]]
 deps = ["ArrayInterface", "CommonSolve", "HCubature", "LinearAlgebra", "MonteCarloIntegration", "PrecompileTools", "QuadGK", "Random", "Reexport", "SciMLBase", "SciMLLogging"]
-git-tree-sha1 = "a73a6964aa2199ebe82a137374703cd08e30713b"
+git-tree-sha1 = "8407af76baa323c8540b9f291e0fe2651b52e665"
 registries = "General"
 uuid = "de52edbc-65ea-441a-8357-d3a637375a31"
-version = "5.6.0"
+version = "5.6.1"
 
     [deps.Integrals.extensions]
     IntegralsArblibExt = "Arblib"
