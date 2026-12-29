@@ -82,7 +82,9 @@ include("linear_algebra.jl")
 # ---------------------------------------------------------------------------
 include("paving.jl")
 include("satisfiability.jl")
+import DomainSets
 include("domains.jl")
+include("manifolds.jl") # submodule SmoothManifolds
 
 # ---------------------------------------------------------------------------
 # Layer 3: Independent modules (currently only dependent on types.jl)

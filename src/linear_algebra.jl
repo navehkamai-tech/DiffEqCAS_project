@@ -1777,6 +1777,111 @@ function change_basis(M::Geometry, V::AbstractVectorSpace, A::AbstractMatrix)
 end
 change_basis(M::Geometry, A::AbstractMatrix) = change_basis(M, M.space, A)
 
+# ───────────────────────── unit vectors ─────────────────────────
+#
+#   unit_vector(v)       v a vector, or a covector (raised with the metric first)
+#   unit_vector(V, x)    raw components on the space V
+#   unit_vector(x)       raw components on the active geometry's space
+#
+# Always returns a Vec. The metric is the keyword g (a Sym{0,2} or its matrix), else the active
+# geometry's, else Euclidean; a Geometry may also be given first. In an indefinite metric the result
+# has v·v = ±1, and null vectors (v·v = 0) cannot be normalised.
+
+function unit_vector(T::AbstractTensor; g=nothing)
+    isvec(T) || iscovec(T) ||
+        throw(ArgumentError("only a vector or covector can be made into a unit vector, got slots $(variance(T))"))
+    V = space(T)
+    h = _rotation_metric(V, g)
+    x = _data(iscovec(T) ? raise(_tensor(T), 1, inverse(h)) : T)
+    q = LinearAlgebra.dot(x, _data(h) * x)        # dot conjugates its first argument
+    iszero(q) && throw(ArgumentError("a zero or null vector cannot be normalised"))
+    return Vec(V, x / sqrt(abs(q)))
+end
+
+unit_vector(V::AbstractVectorSpace, x::AbstractVector; g=nothing) = unit_vector(Vec(V, x); g=g)
+unit_vector(x::AbstractVector; g=nothing) = unit_vector(Vec(x); g=g)
+unit_vector(M::Geometry, v::AbstractTensor) = unit_vector(v; g=M.g)
+unit_vector(M::Geometry, x::AbstractVector) = unit_vector(Vec(M, x); g=M.g)
+
+# ───────────────────────── rotations: SO(n) from an angle and a direction ─────────────────────────
+#
+# A rotation turns a 2-plane (an axis only determines that plane in 3D), so the direction is an
+# oriented plane, or a shorthand for one. All forms return an SO element; θ is in radians.
+#
+#   rotation(θ, u, v)    u, v::Vec       plane spanned by u and v, turning u toward v     (n ≥ 2)
+#   rotation(θ, B)       B::KVector{2}   plane and sense of a simple bivector, e.g. u ∧ v (n ≥ 2)
+#   rotation(θ, a)       a::Vec          about the axis a, right-hand rule                (n = 3)
+#   rotation(θ, V)       V a space       e₁ toward e₂                                     (n = 2)
+#
+# The metric is the keyword g (a Sym{0,2} or its matrix), else the active geometry's, else Euclidean;
+# a Geometry may also be given first. The lengths of u, v, a, B do not matter, and u, v need not be
+# orthogonal. The plane must be metric-definite: in a mixed-signature plane the motion is a boost.
+
+_rotation_metric(V, ::Nothing) = _default_metric(V)
+function _rotation_metric(V, g)
+    h = _as_metric(V, g)
+    space(h) == V || throw(ArgumentError("the metric acts on $(space(h)), not on $V"))
+    return h
+end
+
+_rotation_orientation(V) = (M = _GEOMETRY[]) !== nothing && M.space == V ? M.orientation : 1
+
+function rotation(θ::Real, u::Vec, v::Vec; g=nothing)
+    _same_space(u, v)
+    V = space(u)
+    h = _rotation_metric(V, g)
+    T = float(promote_type(Float64, typeof(θ), eltype(_data(u)), eltype(_data(v)), eltype(_data(h))))
+    x, y, G = Vector{T}(_data(u)), Vector{T}(_data(v)), Matrix{T}(_data(h))
+    ip(p, q) = LinearAlgebra.dot(p, G * q)
+
+    uu, uv, vv = ip(x, x), ip(x, y), ip(y, y)
+    uu * vv - uv^2 > 100eps(T) * (abs(uu * vv) + uv^2) ||
+        throw(ArgumentError("no rotation plane: u and v are parallel (or zero), or the metric is not definite on their span"))
+
+    s = sign(uu)                                  # +1, or -1 for a negative-definite plane
+    a = x / sqrt(s * uu)                          # Gram–Schmidt, orthogonalised twice for accuracy
+    b = y - s * ip(a, y) * a
+    b -= s * ip(a, b) * a
+    b /= sqrt(s * ip(b, b))
+
+    α, β = s * (G * a), s * (G * b)               # dual covectors: α(a) = β(b) = 1
+    sinθ, cosθ = sincos(T(θ))
+    R = _identity(T, dim(V)) + sinθ * (b * transpose(α) - a * transpose(β)) +
+        (cosθ - 1) * (a * transpose(α) + b * transpose(β))
+    return SO(V, R, h)
+end
+
+function rotation(θ::Real, B::KVector{2}; g=nothing)
+    A = Matrix(_data(B))
+    c, I = findmax(A)                             # antisymmetric: c > 0 unless B = 0
+    c > 0 || throw(ArgumentError("the zero bivector does not define a rotation plane"))
+    i, j = Tuple(I)
+    x, y = A[:, j], -A[:, i]                      # span the plane, with the sense of B
+    isapprox(x * transpose(y) - y * transpose(x), c * A) ||
+        throw(ArgumentError("the bivector is not simple (not of the form u ∧ v), so it does not define a single plane; compose one rotation per plane"))
+    return rotation(θ, Vec(space(B), x), Vec(space(B), y); g=g)
+end
+
+function rotation(θ::Real, axis::Vec; g=nothing, orientation=_rotation_orientation(space(axis)))
+    V = space(axis)
+    dim(V) == 3 || throw(ArgumentError("an axis fixes a rotation only in 3D; in $(dim(V))D give the plane: rotation(θ, u, v) or rotation(θ, u ∧ v)"))
+    h = _rotation_metric(V, g)
+    all(iszero, _data(axis)) && throw(ArgumentError("the zero vector is not a rotation axis"))
+    n̂ = unit_vector(axis; g=h)                    # only the direction of the axis matters
+    B = hodge(n̂, h; orientation=orientation)      # the plane orthogonal to the axis
+    return rotation(θ, B; g=h)
+end
+
+function rotation(θ::Real, V::AbstractVectorSpace; g=nothing, orientation=_rotation_orientation(V))
+    dim(V) == 2 || throw(ArgumentError("only in 2D is the angle alone enough; in $(dim(V))D also give a plane or (in 3D) an axis"))
+    return rotation(orientation * θ, Vec(V, [1, 0]), Vec(V, [0, 1]); g=g)
+end
+
+rotation(M::Geometry, θ::Real, u::Vec, v::Vec) = rotation(θ, u, v; g=M.g)
+rotation(M::Geometry, θ::Real, B::KVector{2}) = rotation(θ, B; g=M.g)
+rotation(M::Geometry, θ::Real, axis::Vec) = rotation(θ, axis; g=M.g, orientation=M.orientation)
+rotation(M::Geometry, θ::Real) = rotation(θ, M.space; g=M.g, orientation=M.orientation)
+
 function kronecker_delta(V::AbstractVectorSpace, k::Int)
     k>0 || throw(ArgumentError("Kronecker delta is only defined for k>0"))
     n = dim(V)

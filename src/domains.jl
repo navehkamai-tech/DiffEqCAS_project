@@ -258,7 +258,7 @@ function add_constraints(
             class === :possible #need to somehow store parameter info
         end
         for v in c_vars
-            (_contains_equal(ivs, v) && ivs !== nothing) || throw(ArgumentError("constraint variable $v is absent from ivs"))
+            ivs === nothing || _contains_equal(ivs, v) || throw(ArgumentError("constraint variable $v is absent from ivs"))
         end
 
 
@@ -467,4 +467,72 @@ function transform_domain_parameters(domain::SymDomain, param_mapping::Dict)
         block -> any(variable -> haskey(param_mapping, variable), block.variables),
         relation -> SymRelation(simplify(substitute(relation.residual, param_mapping)), relation.relation),
         block -> _mapped_block_variables(block, param_mapping))
+end
+# ---------------------------------------------------------------------------
+# Chart domains. USED BY manifolds.jl (charts, chart-map restrictions, atlas regions)
+# ---------------------------------------------------------------------------
+_anywhere(x...) = true
+
+# a SymDomain compiled into a numeric test of the coordinates, given in the order of `names`
+struct SymRegion <: Function
+    domain::SymDomain
+    tests::Vector{Tuple{Function,Symbol}}
+end
+
+function SymRegion(domain::SymDomain, names)
+    vars = Symbolics.Num[Symbolics.variable(s) for s in names]
+    tests = Tuple{Function,Symbol}[]
+    for c in all_constraints(domain)
+        for v in constraint_variables(c)
+            _contains_equal(vars, _as_num(v)) ||
+                throw(ArgumentError("domain constraint uses $v, which is not one of the coordinates $names"))
+        end
+        push!(tests, (Symbolics.build_function(c.relation.residual, vars; expression=Val{false}), c.relation.relation))
+    end
+    return SymRegion(domain, tests)
+end
+
+function (r::SymRegion)(x...)
+    point = collect(Float64, x)
+    return all(r.tests) do (residual, relation)
+        value = residual(point)
+        !isnan(value) && _holds(relation, value)
+    end
+end
+
+# what a `where` / `restriction` argument may be: a predicate, a SymDomain, or constraints
+_region(f::Function, names) = f
+_region(domain::SymDomain, names) = SymRegion(domain, names)
+# pruning is skipped: membership of a point doesn't need it
+_region(constraints::AbstractVector, names) =
+    SymRegion(add_constraints(SymDomain(Constraint[]), constraints; prune_redundant=false), names)
+
+# ── numeric chart domains are DomainSets domains ──
+# A chart point is a tuple; DomainSets expects a number in 1D and an SVector otherwise
+_inside(d::DomainSets.Domain, x) =
+    eltype(d) <: Number ? x[1] in d : StaticArrays.SVector{length(x),Float64}(x) in d
+
+_whole_space(n) = n == 1 ? DomainSets.OpenInterval(-Inf, Inf) :
+    DomainSets.ProductDomain(ntuple(_ -> DomainSets.OpenInterval(-Inf, Inf), n)...)
+
+# check that `d` can be the domain of a chart, and return the (lo, hi) limits of each coordinate
+function _chart_limits(d::DomainSets.Domain, periods::NTuple{N,Float64}) where {N}
+    DomainSets.dimension(d) == N ||
+        throw(DimensionMismatch("the domain $d has dimension $(DomainSets.dimension(d)), the chart $N"))
+    # chart domains are open, except along periodic coordinates, where [lo, hi) includes the seam
+    sides = d isa DomainSets.AbstractInterval ? (d,) :
+            d isa DomainSets.ProductDomain ? DomainSets.factors(d) : ()
+    isopen = length(sides) == N && all(s -> s isa DomainSets.AbstractInterval, sides) ?
+             all(i -> periods[i] > 0 || DomainSets.isopenset(sides[i]), 1:N) : DomainSets.isopenset(d)
+    isopen || throw(ArgumentError("chart domains must be open (note that a..b is closed, use OpenInterval(a, b)): $d"))
+    box = DomainSets.boundingbox(d)
+    lo, hi = Tuple(DomainSets.infimum(box)), Tuple(DomainSets.supremum(box))
+    all(lo .< hi) || throw(ArgumentError("the domain $d is empty"))
+    return ntuple(i -> (Float64(lo[i]), Float64(hi[i])), N)
+end
+
+function _region(d::DomainSets.Domain, names)
+    DomainSets.dimension(d) == length(names) ||
+        throw(DimensionMismatch("the domain $d does not match the coordinates $names"))
+    return (x...) -> _inside(d, x)
 end
