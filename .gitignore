@@ -28,3 +28,7 @@ docs/site/
 # my graphs and graph utils
 *.graphml
 cycle_checker.jl
+
+# my jupyter notebook folder
+notebooks/
+*.ipynb
